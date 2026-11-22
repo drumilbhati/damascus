@@ -579,7 +579,7 @@ func (o *Orchestrator) fetchTraces(ctx context.Context, samples []graph.TraceSam
 
 func (o *Orchestrator) runExperiment(ctx context.Context, spec stress.RequestSpec, target string, onUpdate func(*experiment.Experiment)) (*experiment.Experiment, error) {
 	cfg := o.cfg.Experiment
-	expType := experiment.ExperimentAIMD
+	expType := experiment.ExperimentStep
 	if cfg.StepRate == 0 || cfg.MaxRate == cfg.InitialRate {
 		expType = experiment.ExperimentFixed
 	}

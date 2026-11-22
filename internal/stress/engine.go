@@ -38,8 +38,6 @@ type Engine struct {
 	mu           sync.Mutex
 	cancel       context.CancelFunc
 	done         chan struct{}
-	rateAdjustCh chan int
-	initialRate  atomic.Int64
 
 	rate      atomic.Int64
 	workers   atomic.Int64
@@ -86,28 +84,6 @@ func NewEngine(client *http.Client, opts ...EngineOption) *Engine {
 // CurrentRate is the offered load for the current step, independent of service traffic.
 func (e *Engine) CurrentRate() int { return int(e.rate.Load()) }
 
-// MultiplicativeDecrease reduces current rate multiplicatively by factor (e.g. 0.5 or 0.7),
-// clamped to InitialRate, and notifies the active rate loop.
-func (e *Engine) MultiplicativeDecrease(factor float64) int {
-	if factor <= 0 || factor >= 1.0 {
-		factor = 0.5
-	}
-	current := int(e.rate.Load())
-	initial := int(e.initialRate.Load())
-	if initial <= 0 {
-		initial = 1
-	}
-	newRate := int(float64(current) * factor)
-	if newRate < initial {
-		newRate = initial
-	}
-	e.rate.Store(int64(newRate))
-	select {
-	case e.rateAdjustCh <- newRate:
-	default:
-	}
-	return newRate
-}
 
 // Stats reports the worker pool's current size and throughput counters.
 func (e *Engine) Stats() EngineStats {
@@ -161,8 +137,6 @@ func (e *Engine) Start(ctx context.Context, plan LoadPlan) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	e.cancel, e.done = cancel, done
-	e.rateAdjustCh = make(chan int, 8)
-	e.initialRate.Store(int64(plan.InitialRate))
 	e.mu.Unlock()
 
 	e.latencyNs.Store(0)
@@ -273,14 +247,9 @@ func (e *Engine) Start(ctx context.Context, plan LoadPlan) error {
 		}
 	}
 
-	isAIMD := strings.EqualFold(plan.Type, "aimd")
 	stepSec := plan.StepDurationSeconds
 	if stepSec <= 0 {
-		if isAIMD {
-			stepSec = 5
-		} else {
-			stepSec = 10
-		}
+		stepSec = 10
 	}
 	stepDuration := time.Duration(stepSec) * time.Second
 
@@ -298,53 +267,21 @@ func (e *Engine) Start(ctx context.Context, plan LoadPlan) error {
 			loopDone = true
 
 		case <-timer.C:
-			if isAIMD {
-				if rate >= plan.MaxRate {
-					loopDone = true
-					break
-				}
-				if plan.MaxRate-rate < plan.StepRate {
-					rate = plan.MaxRate
-				} else {
-					rate += plan.StepRate
-				}
-				e.rate.Store(int64(rate))
-				ticker.Reset(time.Second / time.Duration(rate))
-				timer.Reset(stepDuration)
+			if rate >= plan.MaxRate {
+				loopDone = true
+				break
+			}
+			if plan.MaxRate-rate < plan.StepRate {
+				rate = plan.MaxRate
 			} else {
-				if rate >= plan.MaxRate {
-					loopDone = true
-					break
-				}
-				if plan.MaxRate-rate < plan.StepRate {
-					rate = plan.MaxRate
-				} else {
-					rate += plan.StepRate
-				}
-				e.rate.Store(int64(rate))
-				ticker.Reset(time.Second / time.Duration(rate))
-				timer.Reset(stepDuration)
+				rate += plan.StepRate
 			}
-
-		case newRate := <-e.rateAdjustCh:
-			if newRate > 0 && newRate != rate {
-				rate = newRate
-				e.rate.Store(int64(rate))
-				ticker.Reset(time.Second / time.Duration(rate))
-				timer.Reset(stepDuration)
-			}
+			e.rate.Store(int64(rate))
+			ticker.Reset(time.Second / time.Duration(rate))
+			timer.Reset(stepDuration)
 
 		case <-ticker.C:
 			dispatch(rate)
-			if isAIMD && e.missed.Load() > 0 {
-				dropped := e.missed.Swap(0)
-				if dropped > 0 && rate > plan.InitialRate {
-					rate = max(plan.InitialRate, int(float64(rate)*0.7))
-					e.rate.Store(int64(rate))
-					ticker.Reset(time.Second / time.Duration(rate))
-					timer.Reset(stepDuration)
-				}
-			}
 		}
 	}
 	stopErr := runCtx.Err()

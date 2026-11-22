@@ -258,7 +258,7 @@ func TestEngine_ConcurrentStartRejected(t *testing.T) {
 	}
 }
 
-func TestEngine_AIMD(t *testing.T) {
+func TestEngine_Step(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -271,7 +271,7 @@ func TestEngine_AIMD(t *testing.T) {
 	plan := stress.LoadPlan{
 		TargetURL:           server.URL,
 		Method:              "GET",
-		Type:                "aimd",
+		Type:                "step",
 		InitialRate:         10,
 		StepRate:            10,
 		MaxRate:             50,
@@ -290,16 +290,7 @@ func TestEngine_AIMD(t *testing.T) {
 
 	time.Sleep(1100 * time.Millisecond)
 	if r := engine.CurrentRate(); r != 20 {
-		t.Fatalf("expected rate 20 after additive step, got %d", r)
-	}
-
-	newRate := engine.MultiplicativeDecrease(0.5)
-	if newRate != 10 {
-		t.Fatalf("expected decreased rate 10, got %d", newRate)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if r := engine.CurrentRate(); r != 10 {
-		t.Fatalf("expected engine rate to reflect decrease to 10, got %d", r)
+		t.Fatalf("expected rate 20 after step, got %d", r)
 	}
 
 	cancel()
